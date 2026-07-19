@@ -1,65 +1,52 @@
 # 📡 ACARS Decoder en Temps Réel
 
-Ce programme permet de décoder en temps réel les trames ACARS reçues par `acarsdec`, avec des fonctionnalités avancées :
+Ce programme décode en temps réel les trames ACARS reçues par `acarsdec` (sortie JSON), avec :
 
-* 🔄 Lecture directe des trames ACARS **sans fichier intermédiaire**
-* 🤖 Décodage lisible via l’API OpenAI (**GPT-4o-mini**)
+* 🔄 Lecture directe de la **sortie JSON** d'`acarsdec -o 4` (parsing robuste, sans scraping texte)
+* ⚡ Traitement **asynchrone** (thread worker + queue) : la lecture des trames n'est jamais bloquée par les appels réseau
+* 🤖 Décodage lisible via l'API OpenAI (**GPT-4o-mini**), avec **retries et backoff**
+* 🏷️ Décodage **local** des labels de service connus (Q0, SQ, _d, …) — pas d'appel API inutile
 * 🧹 Filtrage des messages vides ou techniques (**ACK, NAK, TEST, Idle**)
-* 🧩 Regroupement des blocs **multi-lignes** pour un décodage précis
-* 🌍 Géocodage des coordonnées **lat/lon** via `geopy` (ville la plus proche)
+* 🌍 Géocodage des coordonnées **lat/lon** via `geopy` (formats décimaux et DDMM.M, hémisphères N/S/E/W), avec **rate-limiting** (politique Nominatim) et **cache**
 * 🗓️ Rotation automatique des fichiers de sortie **par jour**
 * 🗑️ Nettoyage automatique des fichiers anciens (**>30 jours**)
-* 🐞 Mode **debug** optionnel pour tracer tous les messages
+* 📜 Journalisation via `logging` avec **rotation** (5 Mo × 3)
 
 ---
 
 ## ⚙️ Prérequis
 
-* 🐍 **Python 3.9+**
-* 📡 `acarsdec` installé et fonctionnel
+* 🐍 **Python 3.10+**
+* 📡 `acarsdec` (version TLeconte, avec option `-o 4` pour la sortie JSON)
 * 🔑 Compte OpenAI et **clé API**
 * 📦 Modules Python :
 
   ```bash
-  pip install openai python-dotenv geopy
-  ```
-* 📄 Fichier `.env` avec la clé API :
-
-  ```
-  OPENAI_API_KEY=ta_cle_api
+  pip install -r requirements.txt
   ```
 
 ---
 
 ## ⚙️ Configuration
 
-* 📁 Chemin de sortie personnalisable :
+Tout se configure via le fichier `.env` (valeurs par défaut entre parenthèses) :
 
-  ```python
-  OUTPUT_DIR = "/var/www/html/sdr/logs/"
-  LOG_FILE = "/var/www/html/sdr/decoder.log"
-  ```
-* 📻 Fréquences surveillées :
-
-  ```python
-  FREQUENCIES = ["131.525M", "131.550M", "131.725M", "131.750M", "131.850M"]
-  ```
-* 🔍 Mode debug :
-
-  ```python
-  DEBUG = True  # True pour debug, False pour production
-  ```
-* ⏳ Durée de conservation :
-
-  ```python
-  RETENTION_DAYS = 30
-  ```
+```bash
+OPENAI_API_KEY=ta_cle_api                # obligatoire
+ACARS_OUTPUT_DIR=/var/www/html/sdr/logs/ # répertoire de sortie
+ACARS_LOG_FILE=/var/www/html/sdr/logs/decoder.log
+ACARS_FREQUENCIES=131.525M,131.550M,131.725M,131.750M,131.850M
+ACARS_GAIN=40                            # gain RTL-SDR
+ACARS_RTL_DEVICE=0                       # index du dongle
+ACARS_RETENTION_DAYS=30                  # conservation des fichiers
+ACARS_DEBUG=true                         # false en production
+ACARS_OPENAI_MODEL=gpt-4o-mini
+ACARS_QUEUE_SIZE=200                     # taille de la file de traitement
+```
 
 ---
 
 ## 🚀 Usage
-
-Lancer le script :
 
 ```bash
 python3 acars_decoder.py
@@ -67,15 +54,15 @@ python3 acars_decoder.py
 
 Le programme :
 
-* 🧹 Nettoie les anciens fichiers (> `RETENTION_DAYS`)
-* 📡 Lance `acarsdec` sur les fréquences configurées
-* 📥 Lit les trames **en temps réel**
-* ⚠️ Filtre les messages inutiles
-* 🧩 Regroupe les blocs multi-lignes
-* 🤖 Envoie chaque bloc à OpenAI pour décodage
+* 🧹 Nettoie les anciens fichiers (> `ACARS_RETENTION_DAYS`)
+* 📡 Lance `acarsdec -o 4` sur les fréquences configurées
+* 📥 Parse chaque trame JSON **en temps réel** et l'empile dans la file
+* ⚠️ Filtre les messages vides / purement techniques
+* 🏷️ Décode localement les labels de service connus (aucun coût API)
+* 🤖 Envoie les messages utiles à OpenAI (3 tentatives, backoff exponentiel)
+* 🌎 Géocode les coordonnées (max 1 requête Nominatim/seconde, cache par zone)
 * 📝 Génère un fichier journal quotidien (`decoded_YYYY-MM-DD.txt`)
-* 🌎 Géocode les coordonnées (ville la plus proche)
-* 📜 Enregistre tout dans `decoder.log` si `DEBUG` est activé
+* 🔁 Relance `acarsdec` automatiquement s'il s'arrête (code retour loggé)
 
 ---
 
@@ -101,21 +88,16 @@ Pour maintenir le script actif même en fermant le terminal, utilisez **screen**
 ## 📋 Exemple de sortie
 
 ```
-=== 📡 Nouveau message (2025-08-27 03:48:50 UTC) ===
+=== Nouveau message (2025-08-27 03:48:50 UTC) ===
 --- Trame brute ---
-[#3 (F:131.725 L:-53.7 E:0) 27/08/2025 03:48:50.356 --------------------------------
-Mode : 2 Label : H1 Id : 4 Nak
-Aircraft reg: N174DZ Flight id: DL0232
-No: D89A
-Sublabel: DF
-Reassembly: skipped
+Vol: DL0232 | Immat: N174DZ | Label: H1 | Fréquence: 131.725 MHz
 239N174DZ0232082725034819810 4490   447389-23-52243 7212-167 27800
  251 504 0961272100B0/9WKJFKLIRN
 --- Décodage ---
 Message ACARS du vol **DL0232 (N174DZ)**, sous-label DF.
-Reassembly skipped. Contenu technique ignoré.
+Contenu technique de maintenance.
 --- Localisation probable ---
-🗼 **Paris**
+Paris
 ============================================================
 ```
 
@@ -123,10 +105,12 @@ Reassembly skipped. Contenu technique ignoré.
 
 ## 💡 Notes
 
-* ⏳ Conçu pour tourner en continu, **screen** ou **tmux** recommandé pour maintien en arrière-plan.
+* ⏳ Conçu pour tourner en continu, **screen** ou **tmux** recommandé (ou une unité systemd).
 * 📂 Fichiers organisés par jour pour éviter un fichier massif.
-* 🔍 Le mode debug trace **toutes les trames** dans `decoder.log`.
-* 🗑️ Nettoyage automatique des fichiers > `RETENTION_DAYS` pour éviter que le répertoire de logs ne grossisse.
+* 🔍 `ACARS_DEBUG=true` trace toutes les trames ignorées/décodées dans `decoder.log`.
+* 🗑️ Nettoyage automatique des fichiers > `ACARS_RETENTION_DAYS`.
+* 💰 Les labels de service (Q0, Q1, SQ, _d, :;, 5U) sont décodés localement : la facture OpenAI ne couvre que les messages à contenu réel.
+* 🌐 Le cache de géocodage regroupe les positions par ~10 km (arrondi à 0,1°).
 
 ---
 
