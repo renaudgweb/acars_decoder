@@ -96,6 +96,14 @@ ACARS_QUEUE_SIZE=200                     # taille de la file de traitement
 .venv/bin/python acars_decoder.py
 ```
 
+Les messages sont écrits dans le fichier du jour. Pour les afficher sur la sortie standard à la place, sans rien écrire dans ce fichier :
+
+```bash
+.venv/bin/python acars_decoder.py --stdout
+```
+
+Les erreurs et les coûts restent dans `decoder.log` dans les deux cas.
+
 Le programme :
 
 * 📡 Lance `acarsdec -o 4` sur les fréquences configurées

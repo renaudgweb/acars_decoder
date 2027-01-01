@@ -2,12 +2,14 @@
 
 Aucun appel réseau. Lancer : python3 test_acars_decoder.py
 """
+import io
 import os
 import queue
 import sys
 import tempfile
 import threading
 import tomllib
+from contextlib import redirect_stdout
 from types import SimpleNamespace as NS
 from unittest.mock import patch
 
@@ -118,6 +120,12 @@ with patch.object(acars, "_reverse", return_value=None), \
     api.return_value = reply("ok")
     acars.process_message(msg("80", "ETA 1432"))
     assert api.call_count == 4
+
+# --stdout : le message est affiché, pas écrit dans le fichier
+before = written()
+with patch.object(acars, "to_stdout", True), redirect_stdout(io.StringIO()) as shown:
+    acars.process_message(msg("SQ", "MESSAGE AFFICHE"))
+assert "MESSAGE AFFICHE" in shown.getvalue() and written() == before
 
 # Un acarsdec très bavard sur stderr ne bloque pas la réception, et un message
 # qui arrive quand la file est pleine est écrit sans décodage

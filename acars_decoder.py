@@ -3,14 +3,17 @@
 
 Lit la sortie JSON d'acarsdec (-o 4), filtre les messages techniques,
 décode les labels connus localement, envoie le reste à un LLM,
-géocode les positions et écrit un fichier journalier.
+géocode les positions et écrit un fichier journalier (ou, avec --stdout,
+affiche les messages sur la sortie standard).
 """
+import argparse
 import json
 import logging
 import os
 import queue
 import re
 import subprocess
+import sys
 import threading
 import time
 import tomllib
@@ -259,6 +262,8 @@ def format_raw(msg: dict) -> str:
     text = (msg.get("text") or "").strip()
     return f"{header}\n{text}" if text else header
 
+to_stdout = False  # option --stdout
+
 def write_decoded(when: datetime, raw: str, decoded: str, location: str):
     block = (
         f"\n=== Nouveau message ({when:%Y-%m-%d %H:%M:%S} UTC) ===\n"
@@ -268,6 +273,9 @@ def write_decoded(when: datetime, raw: str, decoded: str, location: str):
     if location:
         block += f"--- Localisation probable ---\n{location}\n"
     block += "=" * 60 + "\n"
+    if to_stdout:
+        print(block, end="", flush=True)
+        return
     path = get_output_file(when)
     new_day = not os.path.exists(path)
     with open(path, "a") as out:
@@ -372,7 +380,15 @@ def run_acarsdec():
 # MAIN
 # -------------------------------
 def main():
-    print("🚀 Décodeur ACARS (JSON, worker asynchrone, géocodage, nettoyage)...")
+    global to_stdout
+    parser = argparse.ArgumentParser(description="Décodeur ACARS temps réel")
+    parser.add_argument("--stdout", action="store_true",
+                        help="affiche les messages au lieu de les écrire dans le fichier du jour")
+    to_stdout = parser.parse_args().stdout
+
+    # Sur stderr, pour ne laisser que les messages sur la sortie standard
+    print("🚀 Décodeur ACARS (JSON, worker asynchrone, géocodage, nettoyage)...",
+          file=sys.stderr)
     threading.Thread(target=worker, daemon=True, name="worker").start()
     while True:
         try:
