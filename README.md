@@ -5,9 +5,9 @@ Ce programme décode en temps réel les trames ACARS reçues par `acarsdec` (sor
 * 🔄 Lecture directe de la **sortie JSON** d'`acarsdec -o 4` (parsing robuste, sans scraping texte)
 * ⚡ Traitement **asynchrone** (thread worker + queue) : la lecture des trames n'est jamais bloquée par les appels réseau
 * 🤖 Décodage lisible par un LLM au choix (**OpenAI, Mistral, Anthropic, OpenRouter, Gemini**), avec **retries** (gérés par le SDK) et **cache** des messages retransmis
-* 🏷️ Décodage **local** des labels de service connus (Q0, SQ, _d, …) — pas d'appel API inutile
+* 🏷️ Décodage **local** des labels de service connus (SQ, Q1, 5U, …) — pas d'appel API inutile
 * 🧹 Filtrage des messages vides ou techniques (**ACK, NAK, TEST, Idle**)
-* 🌍 Géocodage des coordonnées **lat/lon** via `geopy` (formats décimaux et DDMM.M, hémisphères N/S/E/W), avec **rate-limiting** (politique Nominatim) et **cache**
+* 🌍 Géocodage des coordonnées **lat/lon** via `geopy` (formats décimaux et DDMM.M, collés ou séparés, hémisphères N/S/E/W), avec **rate-limiting** (politique Nominatim) et **cache**
 * 🗓️ Rotation automatique des fichiers de sortie **par jour**
 * 🗑️ Nettoyage automatique des fichiers anciens (**>30 jours**)
 * 📜 Journalisation via `logging` avec **rotation** (5 Mo × 3)
@@ -62,7 +62,7 @@ ACARS_FREQUENCIES=131.525M,131.550M,131.725M,131.750M,131.850M
 ACARS_GAIN=40                            # gain RTL-SDR
 ACARS_RTL_DEVICE=0                       # index du dongle
 ACARS_RETENTION_DAYS=30                  # conservation des fichiers
-ACARS_DEBUG=true                         # false en production
+ACARS_DEBUG=false                        # true pour tracer chaque trame
 ACARS_QUEUE_SIZE=200                     # taille de la file de traitement
 ```
 
@@ -76,34 +76,45 @@ python3 acars_decoder.py
 
 Le programme :
 
-* 🧹 Nettoie les anciens fichiers (> `ACARS_RETENTION_DAYS`)
 * 📡 Lance `acarsdec -o 4` sur les fréquences configurées
 * 📥 Parse chaque trame JSON **en temps réel** et l'empile dans la file
 * ⚠️ Filtre les messages vides / purement techniques
 * 🏷️ Décode localement les labels de service connus (aucun coût API)
 * 🤖 Envoie les messages utiles au LLM choisi (3 tentatives, timeout de 30 s, réponse de 2 phrases)
-* 🌎 Géocode les coordonnées (max 1 requête Nominatim/seconde, cache par zone)
-* 📝 Génère un fichier journal quotidien (`decoded_YYYY-MM-DD.txt`)
+* 🌎 Géocode les coordonnées en nom de ville (max 1 requête Nominatim/seconde, cache par zone)
+* 📝 Génère un fichier journal quotidien (`decoded_YYYY-MM-DD.txt`), daté de l'heure de réception
+* 🧹 Supprime chaque jour les anciens fichiers (> `ACARS_RETENTION_DAYS`)
 * 🔁 Relance `acarsdec` automatiquement s'il s'arrête (code retour loggé)
 
 ---
 
 ## 💻 Exécution en arrière-plan
 
-Pour maintenir le script actif même en fermant le terminal, utilisez **screen** ou **tmux**.
+Un service **systemd** démarre le décodeur avec la machine et le relance s'il s'arrête. Créez `/etc/systemd/system/acars-decoder.service` en adaptant l'utilisateur et le chemin :
 
-| Outil  | Commande                       | Description                             |
-| ------ | ------------------------------ | --------------------------------------- |
-| screen | `screen -S acars_decoder`      | Crée une session nommée                 |
-| screen | `Ctrl + A puis D`              | Détache la session (le script continue) |
-| screen | `screen -r acars_decoder`      | Revenir sur la session                  |
-| screen | `screen -ls`                   | Lister toutes les sessions              |
-| screen | `exit`                         | Quitter la session (arrête le script)   |
-| tmux   | `tmux new -s acars_decoder`    | Crée une session nommée                 |
-| tmux   | `Ctrl + B puis D`              | Détache la session                      |
-| tmux   | `tmux attach -t acars_decoder` | Revenir sur la session                  |
-| tmux   | `tmux ls`                      | Lister toutes les sessions              |
-| tmux   | `exit`                         | Quitter la session                      |
+```ini
+[Unit]
+Description=Decodeur ACARS
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+User=votre_utilisateur
+ExecStart=/usr/bin/python3 /chemin/vers/acars_decoder/acars_decoder.py
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
+```
+
+L'utilisateur doit pouvoir accéder au dongle RTL-SDR et écrire dans `ACARS_OUTPUT_DIR`. Avec un environnement virtuel, remplacez `/usr/bin/python3` par son interpréteur (`.venv/bin/python`).
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable --now acars-decoder
+systemctl status acars-decoder
+```
 
 ---
 
@@ -127,11 +138,11 @@ Paris
 
 ## 💡 Notes
 
-* ⏳ Conçu pour tourner en continu, **screen** ou **tmux** recommandé (ou une unité systemd).
+* ⏳ Conçu pour tourner en continu, de préférence avec le service systemd ci-dessus.
 * 📂 Fichiers organisés par jour pour éviter un fichier massif.
 * 🔍 `ACARS_DEBUG=true` trace toutes les trames ignorées/décodées dans `decoder.log`.
 * 🗑️ Nettoyage automatique des fichiers > `ACARS_RETENTION_DAYS`.
-* 💰 Les labels de service (Q0, Q1, SQ, _d, :;, 5U) sont décodés localement : la facture du LLM ne couvre que les messages à contenu réel. Un message identique (même label, même texte) n'est payé qu'une fois tant qu'il est en cache.
+* 💰 Les labels de service (Q1, SQ, :;, 5U) sont décodés localement : la facture du LLM ne couvre que les messages à contenu réel. Un message identique (même label, même texte) n'est payé qu'une fois tant qu'il est en cache.
 * 📊 Chaque appel facturé écrit une ligne `[COÛT] label=… entrée=… sortie=…` (tokens) dans `decoder.log`, pour repérer les labels les plus chers.
 * 🌐 Le cache de géocodage regroupe les positions par ~10 km (arrondi à 0,1°).
 
