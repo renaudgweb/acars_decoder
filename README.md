@@ -160,7 +160,7 @@ Paris
 
 ## 💡 Notes
 
-* 📻 Toutes les fréquences sont écoutées en même temps. Elles doivent tenir dans une bande de 2 MHz (8 au maximum).
+* 📻 Toutes les fréquences sont écoutées en même temps. Elles doivent tenir dans une bande de 2 MHz (16 au maximum avec acarsdec 3.7).
 * 📥 Si la file de traitement est pleine (API en panne, par exemple), les messages sont écrits bruts avec la mention `[NON DÉCODÉ]`.
 * ⏳ Conçu pour tourner en continu, de préférence avec le service systemd ci-dessus.
 * 📂 Fichiers organisés par jour pour éviter un fichier massif.
