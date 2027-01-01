@@ -398,4 +398,7 @@ def main():
         time.sleep(5)
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except KeyboardInterrupt:  # Ctrl+C : arrêt demandé, pas une erreur
+        pass

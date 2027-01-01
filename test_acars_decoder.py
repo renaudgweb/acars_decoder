@@ -5,6 +5,8 @@ Aucun appel réseau. Lancer : python3 test_acars_decoder.py
 import io
 import os
 import queue
+import signal
+import subprocess
 import sys
 import tempfile
 import threading
@@ -144,5 +146,19 @@ with patch.dict(os.environ, PATH=_tmp.name + os.pathsep + os.environ["PATH"]), \
 assert not reader.is_alive(), "acarsdec bloqué"
 assert full_queue.get_nowait()["text"] == "MSG1"
 assert "MSG2\n--- Décodage ---\n[NON DÉCODÉ]" in written() and "MSG1" not in written()
+
+# Ctrl+C, envoyé comme dans un terminal à tout le groupe : arrêt sans erreur
+with open(fake, "w") as f:
+    f.write("#!/bin/sh\n"
+            """echo '{"label": "SQ", "text": "AVANT ARRET"}'\n"""
+            "exec sleep 60\n")
+program = subprocess.Popen(
+    [sys.executable, acars.__file__, "--stdout"], text=True, start_new_session=True,
+    stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+    env={**os.environ, "PATH": _tmp.name + os.pathsep + os.environ["PATH"]})
+assert any("AVANT ARRET" in line for line in program.stdout)
+os.killpg(program.pid, signal.SIGINT)
+errors = program.communicate(timeout=20)[1]
+assert program.returncode == 0 and "Traceback" not in errors, errors
 
 print("OK")
