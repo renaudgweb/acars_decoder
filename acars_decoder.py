@@ -36,7 +36,7 @@ FREQUENCIES = os.getenv(
 GAIN = os.getenv("ACARS_GAIN", "40")
 RTL_DEVICE = os.getenv("ACARS_RTL_DEVICE", "0")
 RETENTION_DAYS = int(os.getenv("ACARS_RETENTION_DAYS", "30"))
-DEBUG = os.getenv("ACARS_DEBUG", "true").lower() in ("1", "true", "yes")
+DEBUG = os.getenv("ACARS_DEBUG", "false").lower() in ("1", "true", "yes")
 CONFIG_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.toml")
 QUEUE_SIZE = int(os.getenv("ACARS_QUEUE_SIZE", "200"))
 
@@ -82,18 +82,18 @@ with open(CONFIG_FILE, "rb") as _f:
 # GÉOCODAGE (rate-limité + cache)
 # -------------------------------
 geolocator = Nominatim(user_agent="acars_decoder")
-# Politique Nominatim : 1 requête/seconde maximum
-_reverse = RateLimiter(geolocator.reverse, min_delay_seconds=1.1, max_retries=1)
+# Politique Nominatim : 1 requête/seconde maximum.
+# swallow_exceptions=False : sinon une panne est indiscernable de « aucun résultat »
+_reverse = RateLimiter(geolocator.reverse, min_delay_seconds=1.1, max_retries=0,
+                       swallow_exceptions=False)
 _geo_cache: dict = {}
 
 # -------------------------------
 # LABELS DE SERVICE (décodés localement, pas d'appel LLM)
 # -------------------------------
 SERVICE_LABELS = {
-    "Q0": "Test de liaison (link test) — aucun contenu utile.",
     "Q1": "Notification départ/arrivée automatique (OOOI).",
     "SQ": "Squitter — signal périodique d'une station sol.",
-    "_d": "Accusé de réception sans données (mode demande).",
     ":;": "Commande de fréquence de la station sol.",
     "5U": "Demande météo automatique.",
 }
@@ -150,14 +150,24 @@ def decode_with_llm(label: str, text: str) -> str:
 # -------------------------------
 # EXTRACTION DE POSITION
 # -------------------------------
-# Hémisphère en préfixe : N43.62 W001.23 / N 4337.2 W 00113.8
-_PREFIX_RE = re.compile(
-    r"([NS])\s*(\d{1,4}(?:\.\d+)?)[ ,;/]+([EW])\s*(\d{1,5}(?:\.\d+)?)"
-)
-# Hémisphère en suffixe : 43.62N 001.23W
-_SUFFIX_RE = re.compile(
-    r"(\d{1,4}(?:\.\d+)?)\s*([NS])[ ,;/]+(\d{1,5}(?:\.\d+)?)\s*([EW])"
-)
+# Dixièmes de minute sans point : N43362W001138 = N4336.2W00113.8
+_TENTHS_RE = re.compile(r"([NS])(\d{4})(\d)([ ,;/]*[EW])(\d{5})(\d)(?!\d)")
+_POSITION_RES = [re.compile(p) for p in (
+    # Formats collés, au nombre de chiffres strict pour éviter les faux positifs
+    # N4336.2W00113.8 / N43.620W001.230
+    r"(?P<ns>[NS])(?P<lat>\d{4}(?:\.\d+)?|\d{2}\.\d+)"
+    r"(?P<ew>[EW])(?P<lon>\d{5}(?:\.\d+)?|\d{3}\.\d+)(?!\d)",
+    # 03952N07514W (squitters)
+    r"(?<!\d)(?P<lat>0?\d{4}(?:\.\d+)?|\d{2}\.\d+)(?P<ns>[NS])"
+    r"(?P<lon>\d{5}(?:\.\d+)?|\d{3}\.\d+)(?P<ew>[EW])",
+    # Formats séparés
+    # N43.62 W001.23 / N 4337.2 W 00113.8
+    r"(?P<ns>[NS])\s*(?P<lat>\d{1,4}(?:\.\d+)?)[ ,;/]+"
+    r"(?P<ew>[EW])\s*(?P<lon>\d{1,5}(?:\.\d+)?)(?!\d)",
+    # 43.62N 001.23W
+    r"(?<!\d)(?P<lat>\d{1,5}(?:\.\d+)?)\s*(?P<ns>[NS])[ ,;/]+"
+    r"(?P<lon>\d{1,5}(?:\.\d+)?)\s*(?P<ew>[EW])",
+)]
 
 def _to_decimal(value: str, hemisphere: str, is_lat: bool) -> float | None:
     """Convertit une coordonnée décimale ou DDMM.M en degrés décimaux signés.
@@ -180,31 +190,35 @@ def _to_decimal(value: str, hemisphere: str, is_lat: bool) -> float | None:
         return None
     return -val if hemisphere in ("S", "W") else val
 
-def extract_location(text: str) -> str:
-    match = _PREFIX_RE.search(text)
-    if match:
-        lat_h, lat_v, lon_h, lon_v = match.groups()
-    else:
-        match = _SUFFIX_RE.search(text)
+def parse_position(text: str) -> tuple[float, float] | None:
+    """Première position valide du texte, en degrés décimaux."""
+    text = _TENTHS_RE.sub(r"\1\2.\3\4\5.\6", text)
+    for pattern in _POSITION_RES:
+        match = pattern.search(text)
         if not match:
-            return ""
-        lat_v, lat_h, lon_v, lon_h = match.groups()
+            continue
+        lat = _to_decimal(match["lat"], match["ns"], is_lat=True)
+        lon = _to_decimal(match["lon"], match["ew"], is_lat=False)
+        if lat is not None and lon is not None:
+            return lat, lon
+    return None
 
-    lat = _to_decimal(lat_v, lat_h, is_lat=True)
-    lon = _to_decimal(lon_v, lon_h, is_lat=False)
-    if lat is None or lon is None:
+def extract_location(text: str) -> str:
+    position = parse_position(text)
+    if position is None:
         return ""
+    lat, lon = position
 
     cache_key = (round(lat, 1), round(lon, 1))
     if cache_key in _geo_cache:
         return _geo_cache[cache_key]
 
     try:
-        location = _reverse((lat, lon), language="fr", timeout=10)
+        location = _reverse((lat, lon), language="fr", zoom=10, timeout=10)  # 10 = ville
         result = location.address.split(",")[0] if location and location.address else ""
     except Exception as e:
         logger.error("Erreur géocodage %s,%s: %s", lat, lon, e)
-        result = ""
+        return ""  # pas de mise en cache : on réessaiera
     _geo_cache[cache_key] = result
     return result
 
@@ -221,9 +235,13 @@ def should_ignore(msg: dict) -> bool:
         return True
     return False
 
-def get_output_file() -> str:
-    today = now_utc().strftime("%Y-%m-%d")
-    return os.path.join(OUTPUT_DIR, f"decoded_{today}.txt")
+def received_at(msg: dict) -> datetime:
+    """Heure de réception donnée par acarsdec, à défaut l'heure actuelle."""
+    ts = msg.get("timestamp")
+    return datetime.fromtimestamp(ts, tz=timezone.utc) if ts else now_utc()
+
+def get_output_file(when: datetime) -> str:
+    return os.path.join(OUTPUT_DIR, f"decoded_{when:%Y-%m-%d}.txt")
 
 def format_raw(msg: dict) -> str:
     """Résumé lisible des champs JSON d'acarsdec."""
@@ -240,18 +258,21 @@ def format_raw(msg: dict) -> str:
     text = (msg.get("text") or "").strip()
     return f"{header}\n{text}" if text else header
 
-def write_decoded(raw: str, decoded: str, location: str):
-    timestamp = now_utc().strftime("%Y-%m-%d %H:%M:%S UTC")
+def write_decoded(when: datetime, raw: str, decoded: str, location: str):
     block = (
-        f"\n=== Nouveau message ({timestamp}) ===\n"
+        f"\n=== Nouveau message ({when:%Y-%m-%d %H:%M:%S} UTC) ===\n"
         f"--- Trame brute ---\n{raw}\n"
         f"--- Décodage ---\n{decoded}\n"
     )
     if location:
         block += f"--- Localisation probable ---\n{location}\n"
     block += "=" * 60 + "\n"
-    with open(get_output_file(), "a") as out:
+    path = get_output_file(when)
+    new_day = not os.path.exists(path)
+    with open(path, "a") as out:
         out.write(block)
+    if new_day:
+        cleanup_old_files()
 
 # -------------------------------
 # TRAITEMENT (thread worker)
@@ -259,6 +280,7 @@ def write_decoded(raw: str, decoded: str, location: str):
 message_queue: "queue.Queue[dict]" = queue.Queue(maxsize=QUEUE_SIZE)
 
 def process_message(msg: dict):
+    when = received_at(msg)
     raw = format_raw(msg)
     text = (msg.get("text") or "").strip()
     label = (msg.get("label") or "").strip()
@@ -269,7 +291,7 @@ def process_message(msg: dict):
 
     # Labels de service connus : décodage local, pas d'appel API
     if label in SERVICE_LABELS:
-        write_decoded(raw, SERVICE_LABELS[label], "")
+        write_decoded(when, raw, SERVICE_LABELS[label], extract_location(text))
         logger.debug("[LOCAL] label %s décodé sans LLM", label)
         return
 
@@ -279,7 +301,7 @@ def process_message(msg: dict):
         logger.error("Erreur API LLM: %s", e)
         decoded = f"[ERREUR API] {e}"
     location = extract_location(text)
-    write_decoded(raw, decoded, location)
+    write_decoded(when, raw, decoded, location)
 
 def worker():
     while True:
@@ -294,6 +316,11 @@ def worker():
 # -------------------------------
 # ACARSDEC (thread lecteur)
 # -------------------------------
+def log_stderr(stream):
+    """Lit stderr en continu : un tube plein bloquerait acarsdec."""
+    for line in stream:
+        logger.info("[acarsdec] %s", line.strip())
+
 def run_acarsdec():
     """Lance acarsdec en sortie JSON (-o 4) et alimente la queue."""
     process = subprocess.Popen(
@@ -301,8 +328,11 @@ def run_acarsdec():
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
+        errors="replace",
         bufsize=1,
     )
+    stderr_thread = threading.Thread(target=log_stderr, args=(process.stderr,), daemon=True)
+    stderr_thread.start()
     try:
         for line in process.stdout:
             line = line.strip()
@@ -323,9 +353,9 @@ def run_acarsdec():
         logger.error("Erreur lecture acarsdec: %s", e)
         process.terminate()
     finally:
-        stderr = process.stderr.read() if process.stderr else ""
         rc = process.wait()
-        logger.error("acarsdec terminé (code %s). stderr: %s", rc, stderr[-500:])
+        stderr_thread.join(timeout=5)
+        logger.error("acarsdec terminé (code %s)", rc)
 
 # -------------------------------
 # MAIN
@@ -335,7 +365,6 @@ def main():
     threading.Thread(target=worker, daemon=True, name="worker").start()
     while True:
         try:
-            cleanup_old_files()
             run_acarsdec()
         except Exception as e:
             logger.error("Crash principal: %s", e)
