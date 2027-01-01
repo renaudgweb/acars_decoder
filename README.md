@@ -80,7 +80,7 @@ OPENROUTER_API_KEY=
 GEMINI_API_KEY=
 ACARS_OUTPUT_DIR=/var/www/html/sdr/logs/ # répertoire de sortie
 ACARS_LOG_FILE=/var/www/html/sdr/logs/decoder.log
-ACARS_FREQUENCIES=131.525M,131.550M,131.725M,131.750M,131.850M
+ACARS_FREQUENCIES=131.525,131.550,131.725,131.825,131.850 # Europe, en MHz
 ACARS_GAIN=40                            # gain RTL-SDR
 ACARS_RTL_DEVICE=0                       # index du dongle
 ACARS_RETENTION_DAYS=30                  # conservation des fichiers
@@ -160,6 +160,8 @@ Paris
 
 ## 💡 Notes
 
+* 📻 Toutes les fréquences sont écoutées en même temps. Elles doivent tenir dans une bande de 2 MHz (8 au maximum).
+* 📥 Si la file de traitement est pleine (API en panne, par exemple), les messages sont écrits bruts avec la mention `[NON DÉCODÉ]`.
 * ⏳ Conçu pour tourner en continu, de préférence avec le service systemd ci-dessus.
 * 📂 Fichiers organisés par jour pour éviter un fichier massif.
 * 🔍 `ACARS_DEBUG=true` trace toutes les trames ignorées/décodées dans `decoder.log`.

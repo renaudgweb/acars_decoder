@@ -30,8 +30,9 @@ load_dotenv()
 
 OUTPUT_DIR = os.getenv("ACARS_OUTPUT_DIR", "/var/www/html/sdr/logs/")
 LOG_FILE = os.getenv("ACARS_LOG_FILE", "/var/www/html/sdr/logs/decoder.log")
+# Écoutées en parallèle par acarsdec ; elles doivent tenir dans une bande de 2 MHz
 FREQUENCIES = os.getenv(
-    "ACARS_FREQUENCIES", "131.525M,131.550M,131.725M,131.750M,131.850M"
+    "ACARS_FREQUENCIES", "131.525,131.550,131.725,131.825,131.850"
 ).split(",")
 GAIN = os.getenv("ACARS_GAIN", "40")
 RTL_DEVICE = os.getenv("ACARS_RTL_DEVICE", "0")
@@ -303,6 +304,17 @@ def process_message(msg: dict):
     location = extract_location(text)
     write_decoded(when, raw, decoded, location)
 
+def write_undecoded(msg: dict):
+    """Sauvegarde la trame brute quand la file est pleine."""
+    logger.warning("Queue pleine, message écrit sans décodage (vol %s)",
+                   msg.get("flight", "?"))
+    try:
+        if not should_ignore(msg):
+            write_decoded(received_at(msg), format_raw(msg),
+                          "[NON DÉCODÉ] file d'attente pleine", "")
+    except Exception as e:  # ne doit pas interrompre la lecture d'acarsdec
+        logger.error("Message perdu: %s", e)
+
 def worker():
     while True:
         msg = message_queue.get()
@@ -347,8 +359,7 @@ def run_acarsdec():
             try:
                 message_queue.put_nowait(msg)
             except queue.Full:
-                logger.warning("Queue pleine, message perdu (vol %s)",
-                               msg.get("flight", "?"))
+                write_undecoded(msg)
     except Exception as e:
         logger.error("Erreur lecture acarsdec: %s", e)
         process.terminate()

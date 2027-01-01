@@ -3,6 +3,7 @@
 Aucun appel réseau. Lancer : python3 test_acars_decoder.py
 """
 import os
+import queue
 import sys
 import tempfile
 import threading
@@ -118,18 +119,22 @@ with patch.object(acars, "_reverse", return_value=None), \
     acars.process_message(msg("80", "ETA 1432"))
     assert api.call_count == 4
 
-# Un acarsdec très bavard sur stderr ne bloque pas la réception
+# Un acarsdec très bavard sur stderr ne bloque pas la réception, et un message
+# qui arrive quand la file est pleine est écrit sans décodage
 fake = os.path.join(_tmp.name, "acarsdec")
 with open(fake, "w") as f:
     f.write(f"#!{sys.executable}\nimport sys\n"
             "sys.stderr.write('erreur\\n' * 30000)\n"
-            "print('{\"label\": \"80\"}')\n")
+            "for i in 1, 2:\n"
+            f"    print('{{\"label\": \"80\", \"text\": \"MSG%d\", \"timestamp\": {RECEIVED}}}' % i)\n")
 os.chmod(fake, 0o755)
-with patch.dict(os.environ, PATH=_tmp.name + os.pathsep + os.environ["PATH"]):
+with patch.dict(os.environ, PATH=_tmp.name + os.pathsep + os.environ["PATH"]), \
+     patch.object(acars, "message_queue", queue.Queue(maxsize=1)) as full_queue:
     reader = threading.Thread(target=acars.run_acarsdec, daemon=True)
     reader.start()
     reader.join(timeout=20)
 assert not reader.is_alive(), "acarsdec bloqué"
-assert acars.message_queue.get_nowait() == {"label": "80"}
+assert full_queue.get_nowait()["text"] == "MSG1"
+assert "MSG2\n--- Décodage ---\n[NON DÉCODÉ]" in written() and "MSG1" not in written()
 
 print("OK")
