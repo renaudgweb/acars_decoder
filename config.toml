@@ -1,0 +1,40 @@
+# Fournisseur utilisé : le nom d'une des sections ci-dessous.
+provider = "openai"
+
+# Chaque section contient l'adresse de l'API (base_url), le modèle, puis des
+# paramètres envoyés tels quels à l'API. La clé se met dans le .env, sous le nom
+# <SECTION>_API_KEY (ex. MISTRAL_API_KEY).
+# Pour ajouter un fournisseur compatible OpenAI, il suffit d'ajouter une section.
+#
+# Attention en changeant de modèle : les tokens de raisonnement sont facturés et
+# comptent dans la limite de tokens. Tous les modèles n'acceptent pas
+# reasoning_effort = "none" ; en cas d'erreur 400, retirer la ligne.
+
+[openai]
+base_url = "https://api.openai.com/v1"
+model = "gpt-6-luna"
+reasoning_effort = "none"
+max_completion_tokens = 150
+
+[mistral]
+base_url = "https://api.mistral.ai/v1"
+model = "ministral-8b-latest"
+max_tokens = 150
+
+[anthropic]
+base_url = "https://api.anthropic.com/v1/"
+model = "claude-haiku-5-5"
+# Raisonnement actif par défaut et reasoning_effort ignoré : garder de la marge.
+max_completion_tokens = 1000
+
+[openrouter]
+base_url = "https://openrouter.ai/api/v1"
+model = "openai/gpt-6-luna"
+reasoning_effort = "none"
+max_completion_tokens = 150
+
+[gemini]
+base_url = "https://generativelanguage.googleapis.com/v1beta/openai/"
+model = "gemini-3.5-flash-lite"
+# Raisonnement minimal par défaut, mais pas nul.
+max_tokens = 300

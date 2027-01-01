@@ -2,7 +2,7 @@
 """Décodeur ACARS temps réel.
 
 Lit la sortie JSON d'acarsdec (-o 4), filtre les messages techniques,
-décode les labels connus localement, envoie le reste à OpenAI,
+décode les labels connus localement, envoie le reste à un LLM,
 géocode les positions et écrit un fichier journalier.
 """
 import json
@@ -13,6 +13,7 @@ import re
 import subprocess
 import threading
 import time
+import tomllib
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache
 from logging.handlers import RotatingFileHandler
@@ -23,11 +24,9 @@ from geopy.extra.rate_limiter import RateLimiter
 from geopy.geocoders import Nominatim
 
 # -------------------------------
-# CONFIGURATION (surchargeable via .env)
+# CONFIGURATION (.env ; fournisseur et modèle LLM dans config.toml)
 # -------------------------------
 load_dotenv()
-openai.api_key = os.getenv("OPENAI_API_KEY")
-openai.timeout = 30  # défaut du SDK : 10 min, de quoi bloquer le worker
 
 OUTPUT_DIR = os.getenv("ACARS_OUTPUT_DIR", "/var/www/html/sdr/logs/")
 LOG_FILE = os.getenv("ACARS_LOG_FILE", "/var/www/html/sdr/logs/decoder.log")
@@ -38,7 +37,7 @@ GAIN = os.getenv("ACARS_GAIN", "40")
 RTL_DEVICE = os.getenv("ACARS_RTL_DEVICE", "0")
 RETENTION_DAYS = int(os.getenv("ACARS_RETENTION_DAYS", "30"))
 DEBUG = os.getenv("ACARS_DEBUG", "true").lower() in ("1", "true", "yes")
-OPENAI_MODEL = os.getenv("ACARS_OPENAI_MODEL", "gpt-6-luna")
+CONFIG_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "config.toml")
 QUEUE_SIZE = int(os.getenv("ACARS_QUEUE_SIZE", "200"))
 
 os.makedirs(OUTPUT_DIR, exist_ok=True)
@@ -51,6 +50,33 @@ logger.setLevel(logging.DEBUG if DEBUG else logging.INFO)
 _handler = RotatingFileHandler(LOG_FILE, maxBytes=5_000_000, backupCount=3)
 _handler.setFormatter(logging.Formatter("[%(asctime)s] [%(levelname)s] %(message)s"))
 logger.addHandler(_handler)
+
+# -------------------------------
+# FOURNISSEUR LLM (config.toml + clé dans .env)
+# -------------------------------
+def load_llm(config: dict) -> tuple[openai.OpenAI, dict]:
+    """Retourne le client et les paramètres de requête du fournisseur choisi.
+
+    Tous les fournisseurs passent par le SDK OpenAI, via leur API compatible.
+    """
+    name = config.get("provider")
+    params = config.get(name)
+    if not isinstance(params, dict):
+        raise SystemExit(f"config.toml : aucune section [{name}] pour provider = {name!r}")
+    for field in ("base_url", "model"):
+        if not params.get(field):
+            raise SystemExit(f"config.toml : {field} manquant dans [{name}]")
+    key_name = f"{name.upper()}_API_KEY"
+    api_key = os.getenv(key_name)
+    if not api_key:
+        raise SystemExit(f"{key_name} manquante dans le .env")
+    params = dict(params)
+    # timeout : le défaut du SDK (10 min) pourrait bloquer le worker
+    client = openai.OpenAI(api_key=api_key, base_url=params.pop("base_url"), timeout=30)
+    return client, params
+
+with open(CONFIG_FILE, "rb") as _f:
+    llm_client, LLM_PARAMS = load_llm(tomllib.load(_f))
 
 # -------------------------------
 # GÉOCODAGE (rate-limité + cache)
@@ -93,17 +119,14 @@ def cleanup_old_files():
                 logger.error("Erreur suppression %s: %s", f, e)
 
 @lru_cache(maxsize=2000)
-def decode_with_openai(label: str, text: str) -> str:
-    """Appel OpenAI, mis en cache pour ne pas repayer les retransmissions.
+def decode_with_llm(label: str, text: str) -> str:
+    """Appel LLM, mis en cache pour ne pas repayer les retransmissions.
 
     Les retries sont gérés par le SDK ; une erreur est levée, donc jamais
     mise en cache.
     """
-    response = openai.chat.completions.create(
-        model=OPENAI_MODEL,
-        # Sans "none", les tokens de raisonnement sont facturés en sortie
-        reasoning_effort="none",
-        max_completion_tokens=150,
+    response = llm_client.chat.completions.create(
+        **LLM_PARAMS,
         messages=[
             {
                 "role": "system",
@@ -118,7 +141,11 @@ def decode_with_openai(label: str, text: str) -> str:
     )
     logger.info("[COÛT] label=%s entrée=%d sortie=%d", label,
                 response.usage.prompt_tokens, response.usage.completion_tokens)
-    return response.choices[0].message.content.strip()
+    choice = response.choices[0]
+    if not choice.message.content:
+        # Typiquement : limite de tokens épuisée par le raisonnement du modèle
+        raise RuntimeError(f"réponse vide (finish_reason={choice.finish_reason})")
+    return choice.message.content.strip()
 
 # -------------------------------
 # EXTRACTION DE POSITION
@@ -247,9 +274,9 @@ def process_message(msg: dict):
         return
 
     try:
-        decoded = decode_with_openai(label, text)
+        decoded = decode_with_llm(label, text)
     except Exception as e:  # quoi qu'il arrive, la trame brute doit être écrite
-        logger.error("Erreur API OpenAI: %s", e)
+        logger.error("Erreur API LLM: %s", e)
         decoded = f"[ERREUR API] {e}"
     location = extract_location(text)
     write_decoded(raw, decoded, location)
