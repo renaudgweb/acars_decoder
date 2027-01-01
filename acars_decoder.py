@@ -14,6 +14,7 @@ import subprocess
 import threading
 import time
 from datetime import datetime, timedelta, timezone
+from functools import lru_cache
 from logging.handlers import RotatingFileHandler
 
 import openai
@@ -26,6 +27,7 @@ from geopy.geocoders import Nominatim
 # -------------------------------
 load_dotenv()
 openai.api_key = os.getenv("OPENAI_API_KEY")
+openai.timeout = 30  # défaut du SDK : 10 min, de quoi bloquer le worker
 
 OUTPUT_DIR = os.getenv("ACARS_OUTPUT_DIR", "/var/www/html/sdr/logs/")
 LOG_FILE = os.getenv("ACARS_LOG_FILE", "/var/www/html/sdr/logs/decoder.log")
@@ -36,7 +38,7 @@ GAIN = os.getenv("ACARS_GAIN", "40")
 RTL_DEVICE = os.getenv("ACARS_RTL_DEVICE", "0")
 RETENTION_DAYS = int(os.getenv("ACARS_RETENTION_DAYS", "30"))
 DEBUG = os.getenv("ACARS_DEBUG", "true").lower() in ("1", "true", "yes")
-OPENAI_MODEL = os.getenv("ACARS_OPENAI_MODEL", "gpt-4o-mini")
+OPENAI_MODEL = os.getenv("ACARS_OPENAI_MODEL", "gpt-6-luna")
 QUEUE_SIZE = int(os.getenv("ACARS_QUEUE_SIZE", "200"))
 
 os.makedirs(OUTPUT_DIR, exist_ok=True)
@@ -90,36 +92,33 @@ def cleanup_old_files():
             except OSError as e:
                 logger.error("Erreur suppression %s: %s", f, e)
 
-def decode_with_openai(message: str) -> str:
-    """Appel OpenAI avec retries et backoff exponentiel."""
-    last_error = None
-    for attempt in range(3):
-        try:
-            response = openai.chat.completions.create(
-                model=OPENAI_MODEL,
-                messages=[
-                    {
-                        "role": "system",
-                        "content": (
-                            "Tu es un assistant qui traduit des messages ACARS en "
-                            "explications simples, en français clair et compréhensible "
-                            "par un humain non spécialiste."
-                        ),
-                    },
-                    {"role": "user", "content": message},
-                ],
-                temperature=0.2,
-                max_tokens=500,
-            )
-            return response.choices[0].message.content.strip()
-        except Exception as e:
-            last_error = e
-            wait = 2 ** (attempt + 1)
-            logger.warning("OpenAI tentative %d échouée (%s), retry dans %ds",
-                           attempt + 1, e, wait)
-            time.sleep(wait)
-    logger.error("Erreur API OpenAI après 3 tentatives: %s", last_error)
-    return f"[ERREUR API] {last_error}"
+@lru_cache(maxsize=2000)
+def decode_with_openai(label: str, text: str) -> str:
+    """Appel OpenAI, mis en cache pour ne pas repayer les retransmissions.
+
+    Les retries sont gérés par le SDK ; une erreur est levée, donc jamais
+    mise en cache.
+    """
+    response = openai.chat.completions.create(
+        model=OPENAI_MODEL,
+        # Sans "none", les tokens de raisonnement sont facturés en sortie
+        reasoning_effort="none",
+        max_completion_tokens=150,
+        messages=[
+            {
+                "role": "system",
+                "content": (
+                    "Explique ce message ACARS en français simple, en 2 phrases "
+                    "maximum. Si le contenu est illisible ou propriétaire, "
+                    "dis-le sans deviner."
+                ),
+            },
+            {"role": "user", "content": f"Label: {label}\n{text}"},
+        ],
+    )
+    logger.info("[COÛT] label=%s entrée=%d sortie=%d", label,
+                response.usage.prompt_tokens, response.usage.completion_tokens)
+    return response.choices[0].message.content.strip()
 
 # -------------------------------
 # EXTRACTION DE POSITION
@@ -242,12 +241,16 @@ def process_message(msg: dict):
         return
 
     # Labels de service connus : décodage local, pas d'appel API
-    if label in SERVICE_LABELS and len(text) < 20:
+    if label in SERVICE_LABELS:
         write_decoded(raw, SERVICE_LABELS[label], "")
         logger.debug("[LOCAL] label %s décodé sans LLM", label)
         return
 
-    decoded = decode_with_openai(raw)
+    try:
+        decoded = decode_with_openai(label, text)
+    except Exception as e:  # quoi qu'il arrive, la trame brute doit être écrite
+        logger.error("Erreur API OpenAI: %s", e)
+        decoded = f"[ERREUR API] {e}"
     location = extract_location(text)
     write_decoded(raw, decoded, location)
 
