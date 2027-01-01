@@ -19,11 +19,33 @@ Ce programme décode en temps réel les trames ACARS reçues par `acarsdec` (sor
 * 🐍 **Python 3.11+**
 * 📡 `acarsdec` (version TLeconte, avec option `-o 4` pour la sortie JSON)
 * 🔑 **Clé API** du fournisseur LLM choisi
-* 📦 Modules Python :
 
-  ```bash
-  pip install -r requirements.txt
-  ```
+---
+
+## 📦 Installation
+
+Sur Debian, Ubuntu ou Raspberry Pi OS. Les modules Python s'installent dans un environnement virtuel (`.venv`), qui fournit son propre `pip` :
+
+```bash
+sudo apt install git python3-venv
+git clone https://github.com/renaudgweb/acars_decoder.git
+cd acars_decoder
+python3 -m venv .venv
+.venv/bin/pip install -r requirements.txt
+```
+
+Pour vérifier l'installation, sans dongle ni appel API payant :
+
+```bash
+.venv/bin/python test_acars_decoder.py   # doit afficher OK
+```
+
+Pour mettre à jour plus tard :
+
+```bash
+git pull
+.venv/bin/pip install -r requirements.txt
+```
 
 ---
 
@@ -71,7 +93,7 @@ ACARS_QUEUE_SIZE=200                     # taille de la file de traitement
 ## 🚀 Usage
 
 ```bash
-python3 acars_decoder.py
+.venv/bin/python acars_decoder.py
 ```
 
 Le programme :
@@ -100,7 +122,7 @@ After=network-online.target
 
 [Service]
 User=votre_utilisateur
-ExecStart=/usr/bin/python3 /chemin/vers/acars_decoder/acars_decoder.py
+ExecStart=/chemin/vers/acars_decoder/.venv/bin/python /chemin/vers/acars_decoder/acars_decoder.py
 Restart=always
 RestartSec=10
 
@@ -108,7 +130,7 @@ RestartSec=10
 WantedBy=multi-user.target
 ```
 
-L'utilisateur doit pouvoir accéder au dongle RTL-SDR et écrire dans `ACARS_OUTPUT_DIR`. Avec un environnement virtuel, remplacez `/usr/bin/python3` par son interpréteur (`.venv/bin/python`).
+L'utilisateur doit pouvoir accéder au dongle RTL-SDR et écrire dans `ACARS_OUTPUT_DIR`.
 
 ```bash
 sudo systemctl daemon-reload
